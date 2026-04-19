@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>구간 태깅 내비게이션 프로토타입</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
+    <style>
+      :root {
+        --bg: #f3f4f6;
+        --ink: #111827;
+        --muted: #6b7280;
+        --accent: #7c3aed;
+        --route: #2f7df6;
+        --route-selected: #f97316;
+      }
+      * { box-sizing: border-box; font-family: "Pretendard", "Noto Sans KR", sans-serif; }
+      body {
+        margin: 0;
+        background: #e5e7eb;
+        color: var(--ink);
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+      }
+      .display-shell {
+        width: min(96vw, 1400px);
+        aspect-ratio: 16 / 9;
+        border: 10px solid #27272a;
+        border-radius: 26px;
+        background: var(--bg);
+        display: grid;
+        grid-template-columns: 1fr 2fr;
+        overflow: hidden;
+        position: relative;
+      }
+      .driver-pane {
+        padding: 20px;
+        border-right: 2px solid #d1d5db;
+        color: #9ca3af;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: clamp(20px, 2.5vw, 48px);
+        font-weight: 700;
+      }
+      .nav-pane {
+        position: relative;
+        padding-top: 42px;
+      }
+      .status-bar {
+        position: absolute;
+        inset: 0 0 auto 0;
+        height: 42px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        color: #9ca3af;
+        background: rgba(255, 255, 255, 0.8);
+        z-index: 900;
+      }
+      #map {
+        width: 100%;
+        height: calc(100% - 58px);
+        border: 3px solid rgba(124, 58, 237, 0.45);
+      }
+      .hud {
+        position: absolute;
+        top: 58px;
+        left: 14px;
+        z-index: 901;
+        display: grid;
+        gap: 8px;
+        width: min(420px, calc(100% - 28px));
+      }
+      .card {
+        background: rgba(255, 255, 255, 0.95);
+        padding: 10px 12px;
+        border-radius: 12px;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.15);
+      }
+      .card h3 { margin: 0 0 8px; font-size: 15px; }
+      .legend { font-size: 13px; color: var(--muted); line-height: 1.4; }
+      .control-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+      input[type="text"] {
+        width: 100%;
+        border: 1px solid #d1d5db;
+        border-radius: 8px;
+        padding: 8px;
+      }
+      button {
+        border: none;
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-weight: 700;
+        cursor: pointer;
+        background: #e5e7eb;
+      }
+      .primary { background: var(--accent); color: white; }
+      .panel {
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        bottom: 58px;
+        z-index: 902;
+        background: #111827;
+        color: white;
+        border-radius: 16px 16px 0 0;
+        padding: 12px;
+        transform: translateY(calc(100% + 20px));
+        transition: transform 0.25s ease;
+      }
+      .panel.open { transform: translateY(0); }
+      .panel p { margin: 6px 0; font-size: 14px; }
+      .result {
+        margin-top: 8px;
+        padding: 8px;
+        border-radius: 10px;
+        background: rgba(34, 197, 94, 0.2);
+      }
+      .dock {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 58px;
+        background: #f9fafb;
+        border-top: 1px solid #d1d5db;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-size: 13px;
+        color: #374151;
+      }
+      .segment-slider { display: grid; grid-template-columns: 52px 1fr 40px; gap: 8px; align-items: center; font-size: 12px; }
+      input[type="range"] { width: 100%; }
+      .leaflet-div-icon.tag-icon {
+        background: transparent;
+        border: none;
+      }
+      .tag-pill {
+        background: #111827;
+        color: white;
+        border-radius: 999px;
+        padding: 6px 10px;
+        font-size: 12px;
+        white-space: nowrap;
+        box-shadow: 0 3px 12px rgba(0,0,0,.25);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="display-shell">
+      <section class="driver-pane">운전자 보조 영역</section>
+      <section class="nav-pane">
+        <div class="status-bar">Landscape 앱 영역 (1:2 비율)</div>
+        <div class="hud">
+          <div class="card">
+            <h3>1단계 · 목적지 경로</h3>
+            <div class="control-row">
+              <button id="routeBtn" class="primary">서울시청 → 잠실역 경로 불러오기</button>
+            </div>
+            <div class="legend" id="routeState">OSRM API를 사용해 경로를 가져옵니다.</div>
+          </div>
+          <div class="card">
+            <h3>2~3단계 · 구간 선택/조정</h3>
+            <div class="legend">지도를 확대 후 경로를 탭하면 구간이 강조됩니다. 슬라이더 또는 주황 핸들을 드래그해 범위를 조정하세요.</div>
+            <div class="segment-slider"><span>시작</span><input id="startRange" type="range" min="0" max="100" value="0"/><span id="startValue">0</span></div>
+            <div class="segment-slider"><span>끝</span><input id="endRange" type="range" min="0" max="100" value="10"/><span id="endValue">10</span></div>
+          </div>
+        </div>
+        <div id="map"></div>
+        <section class="panel" id="agentPanel">
+          <p><strong>4단계:</strong> 구간 조정이 완료되어 AI 패널이 열렸습니다.</p>
+          <p><strong>5단계:</strong> 음성 설명을 입력하세요. 예) "출근할 때 이 갈림길에서 왼쪽이 덜 막혀, 미리 봐줘"</p>
+          <input id="voiceText" type="text" value="출근할 때 이 갈림길에서 왼쪽이 덜 막혀, 미리 봐줘" />
+          <div class="control-row" style="margin-top: 8px;">
+            <button id="micBtn">음성 인식 시작(브라우저 지원 시)</button>
+            <button id="saveTag" class="primary">태그 저장</button>
+          </div>
+          <div class="result" id="llmResult" hidden></div>
+        </section>
+        <div class="dock">정차 상태 · 터치 조작 가능 · 한국어 UX 프로토타입</div>
+      </section>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script>
+      const map = L.map("map").setView([37.5665, 126.978], 12);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '&copy; OpenStreetMap 기여자',
+      }).addTo(map);
+
+      const routeBtn = document.getElementById("routeBtn");
+      const routeState = document.getElementById("routeState");
+      const startRange = document.getElementById("startRange");
+      const endRange = document.getElementById("endRange");
+      const startValue = document.getElementById("startValue");
+      const endValue = document.getElementById("endValue");
+      const panel = document.getElementById("agentPanel");
+      const voiceText = document.getElementById("voiceText");
+      const micBtn = document.getElementById("micBtn");
+      const saveTag = document.getElementById("saveTag");
+      const llmResult = document.getElementById("llmResult");
+
+      const start = [126.9784, 37.5662]; // 서울시청
+      const dest = [127.1001, 37.5133]; // 잠실역
+      let routeCoords = [];
+      let routeLine;
+      let selectedLine;
+      let startHandle;
+      let endHandle;
+      const tags = [];
+      let selected = { start: 0, end: 10 };
+
+      function toLatLngs(coords) {
+        return coords.map(([lng, lat]) => [lat, lng]);
+      }
+
+      function clampSegment() {
+        selected.start = Math.max(0, Math.min(selected.start, routeCoords.length - 2));
+        selected.end = Math.max(selected.start + 1, Math.min(selected.end, routeCoords.length - 1));
+      }
+
+      function redrawSelectedSegment() {
+        if (!routeCoords.length) return;
+        clampSegment();
+        const part = routeCoords.slice(selected.start, selected.end + 1);
+        if (selectedLine) selectedLine.setLatLngs(toLatLngs(part));
+        else {
+          selectedLine = L.polyline(toLatLngs(part), { color: "#f97316", weight: 10, opacity: 0.95 }).addTo(map);
+        }
+
+        const startLatLng = toLatLngs([routeCoords[selected.start]])[0];
+        const endLatLng = toLatLngs([routeCoords[selected.end]])[0];
+
+        if (!startHandle) {
+          startHandle = L.circleMarker(startLatLng, { radius: 9, color: "#ea580c", fillColor: "#fb923c", fillOpacity: 1, draggable: true }).addTo(map);
+          endHandle = L.circleMarker(endLatLng, { radius: 9, color: "#ea580c", fillColor: "#fb923c", fillOpacity: 1, draggable: true }).addTo(map);
+          makeDraggable(startHandle, "start");
+          makeDraggable(endHandle, "end");
+        } else {
+          startHandle.setLatLng(startLatLng);
+          endHandle.setLatLng(endLatLng);
+        }
+
+        startRange.value = selected.start;
+        endRange.value = selected.end;
+        startValue.textContent = selected.start;
+        endValue.textContent = selected.end;
+      }
+
+      function nearestIndex(latlng) {
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        routeCoords.forEach(([lng, lat], i) => {
+          const d = map.distance(latlng, [lat, lng]);
+          if (d < bestDist) { bestDist = d; bestIdx = i; }
+        });
+        return bestIdx;
+      }
+
+      function makeDraggable(marker, type) {
+        marker.dragging = new L.Handler.MarkerDrag(marker);
+        marker.dragging.enable();
+        marker.on("drag", (e) => {
+          const idx = nearestIndex(e.latlng);
+          if (type === "start") selected.start = Math.min(idx, selected.end - 1);
+          else selected.end = Math.max(idx, selected.start + 1);
+          redrawSelectedSegment();
+        });
+        marker.on("dragend", () => panel.classList.add("open"));
+      }
+
+      routeBtn.addEventListener("click", async () => {
+        routeState.textContent = "경로를 불러오는 중...";
+        const url = `https://router.project-osrm.org/route/v1/driving/${start[0]},${start[1]};${dest[0]},${dest[1]}?overview=full&geometries=geojson`;
+        const response = await fetch(url);
+        const data = await response.json();
+        routeCoords = data.routes[0].geometry.coordinates;
+
+        if (routeLine) map.removeLayer(routeLine);
+        routeLine = L.polyline(toLatLngs(routeCoords), { color: "#2f7df6", weight: 8, opacity: 0.8 }).addTo(map);
+        map.fitBounds(routeLine.getBounds(), { padding: [20, 20] });
+
+        selected.start = Math.floor(routeCoords.length * 0.25);
+        selected.end = Math.floor(routeCoords.length * 0.35);
+        startRange.max = routeCoords.length - 2;
+        endRange.max = routeCoords.length - 1;
+        redrawSelectedSegment();
+
+        routeLine.on("click", (e) => {
+          const idx = nearestIndex(e.latlng);
+          selected.start = Math.max(0, idx - 12);
+          selected.end = Math.min(routeCoords.length - 1, idx + 12);
+          redrawSelectedSegment();
+        });
+
+        routeState.textContent = "경로가 표시되었습니다. 지도를 확대하고 경로를 탭해 구간을 선택하세요.";
+      });
+
+      function syncSlider() {
+        selected.start = Number(startRange.value);
+        selected.end = Number(endRange.value);
+        if (selected.start >= selected.end) {
+          selected.end = selected.start + 1;
+          endRange.value = selected.end;
+        }
+        redrawSelectedSegment();
+      }
+      startRange.addEventListener("input", syncSlider);
+      endRange.addEventListener("input", syncSlider);
+      startRange.addEventListener("change", () => panel.classList.add("open"));
+      endRange.addEventListener("change", () => panel.classList.add("open"));
+
+      function interpretUtterance(text) {
+        const rush = text.includes("출근") ? "출근 시" : "해당 상황에서";
+        const left = text.includes("왼쪽") ? "왼쪽 우선" : "사용자 지정 우선";
+        return `${rush} 이 구간은 ${left}으로 기억할게요.`;
+      }
+
+      micBtn.addEventListener("click", () => {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SpeechRecognition) {
+          alert("이 브라우저는 음성 인식을 지원하지 않아 텍스트 입력으로 대체합니다.");
+          return;
+        }
+        const rec = new SpeechRecognition();
+        rec.lang = "ko-KR";
+        rec.start();
+        rec.onresult = (event) => {
+          voiceText.value = event.results[0][0].transcript;
+        };
+      });
+
+      saveTag.addEventListener("click", () => {
+        if (!routeCoords.length) return;
+        const utter = voiceText.value.trim();
+        const message = interpretUtterance(utter || "사용자 요청");
+        llmResult.hidden = false;
+        llmResult.textContent = `6단계 확인: ${message}`;
+
+        const mid = Math.floor((selected.start + selected.end) / 2);
+        const [lng, lat] = routeCoords[mid];
+        const marker = L.marker([lat, lng], {
+          icon: L.divIcon({
+            className: "tag-icon",
+            html: `<div class="tag-pill">📌 태그: ${message}</div>`,
+            iconSize: [220, 24],
+            iconAnchor: [110, 36],
+          }),
+        }).addTo(map);
+        tags.push(marker);
+      });
+    </script>
+  </body>
+</html>
